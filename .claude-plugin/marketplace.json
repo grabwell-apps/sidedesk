@@ -1,0 +1,13 @@
+{
+  "name": "grabwell",
+  "owner": { "name": "Grabwell Utilities" },
+  "metadata": { "description": "Free Mac tools from Grabwell Utilities." },
+  "plugins": [
+    {
+      "name": "sidedesk",
+      "source": "./plugins/sidedesk",
+      "description": "A Mac desk of the agent's own: open apps, take screenshots, click and type in a separate account (own pointer, keyboard and clipboard) or on a separate screen, while you keep working. Needs the Grabwell Sidedesk app.",
+      "category": "productivity"
+    }
+  ]
+}

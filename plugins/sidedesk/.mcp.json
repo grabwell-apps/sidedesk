@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "sidedesk": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/sidedesk-mcp",
+      "args": []
+    }
+  }
+}

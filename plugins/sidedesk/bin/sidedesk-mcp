@@ -1,0 +1,14 @@
+#!/bin/sh
+# Starts Sidedesk's MCP server from wherever the app's command-line tool is: the link Settings › General installs,
+# the usual app folders, then the app wherever it is (found by its bundle id), then PATH.
+for t in "$HOME/.local/bin/sidedesk" "/Applications/Grabwell Sidedesk.app/Contents/Helpers/sidedesk" \
+         "$HOME/Applications/Grabwell Sidedesk.app/Contents/Helpers/sidedesk"; do
+  [ -x "$t" ] && exec "$t" mcp
+done
+t="$(mdfind 'kMDItemCFBundleIdentifier == "app.grabwell.sidedesk"' 2>/dev/null | while IFS= read -r app; do
+  [ -x "$app/Contents/Helpers/sidedesk" ] && { printf '%s\n' "$app/Contents/Helpers/sidedesk"; break; }
+done)"
+[ -n "$t" ] && exec "$t" mcp
+t="$(command -v sidedesk 2>/dev/null)" && exec "$t" mcp
+echo "Grabwell Sidedesk isn't installed: get it from https://github.com/grabwell-apps/sidedesk/releases" >&2
+exit 1
