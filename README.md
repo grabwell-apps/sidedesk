@@ -1,47 +1,54 @@
 # Grabwell Sidedesk
 
-A Mac desk of the agent's own. Sidedesk gives AI agents (Claude Code, Claude Desktop, Cursor, Codex, or anything that
-speaks MCP or runs commands) a place on your Mac to open apps, take screenshots, click, type and scroll, **while you
-keep using your own screen, pointer and keyboard**.
+**Give your AI agent a Mac desk of its own, and keep yours.**
 
-- **In an account of its own** (default): a hidden macOS account with its own session, screen, pointer, keyboard and
-  clipboard, started in the background. No user switching, nothing appears on your screen. The agent works like a
-  person: screenshot, then click and type at coordinates, in any app.
-- **On a screen next to yours**: a virtual screen in your own session. Apps there are driven through Accessibility,
-  so the agent reads buttons and fields by name.
+Agents that use apps normally take over your screen: the pointer jumps, windows open on top of your work, and every
+keystroke you type can land in the wrong place. Grabwell Sidedesk gives agents such as Claude Code, Claude Desktop,
+Cursor, Codex and any MCP app a separate place on your Mac. There they open apps, look at the screen, click, type and
+scroll, while you keep working on your own screen with your own pointer and keyboard.
 
-Setup asks for your administrator password once, and that's it: the agent account's first-login screens are handled
-automatically.
+Free and open source. Part of Grabwell Utilities.
 
-Free and open source (MIT). Part of Grabwell Utilities. Requires macOS 14.4 or later;
-account mode was developed and tested on macOS 27.
+## Features
 
-## Install
+- **A desk in its own account.** By default Sidedesk runs a hidden macOS account in the background, with its own
+  screen, pointer, keyboard and clipboard. Nothing appears on your screen and you never switch users. The agent
+  works the way a person would: it takes a screenshot, then clicks and types at what it sees, in any app.
+- **Or a screen next to yours.** Screen mode adds a virtual screen to your own session instead. Apps there are driven
+  through Accessibility, so the agent can read buttons, fields and menus by name.
+- **Your clipboard stays yours.** In account mode the agent copies and pastes with its own clipboard. Your trackpad
+  and keyboard settings stay as you set them.
+- **One password, then hands-off.** Setup asks for your administrator password once. The agent account's
+  first-login screens are handled automatically.
+- **Works with the agents you use.** An MCP server with 18 tools, a Claude Code plugin, a skill for agents that run
+  commands, and a `sidedesk` command for scripts.
+- **Watch along.** The live preview in Settings shows what the agent is doing on its desk.
+- **Local only.** Nothing is uploaded. Screenshots stay on your Mac.
 
-1. Download the latest `Grabwell Sidedesk-<version>.dmg` from
-   [Releases](https://github.com/grabwell-apps/sidedesk/releases) and drag the app to Applications.
-2. The app is not signed with an Apple Developer ID, so macOS refuses it the first time. Open it once, then
-   System Settings › Privacy & Security › **Open Anyway** (or run
-   `xattr -dr com.apple.quarantine "/Applications/Grabwell Sidedesk.app"`).
-3. Open it. It lives in the menu bar; its settings open on first launch.
-4. In **Settings › Agent account**, click **Set Up…** and enter your administrator password.
-5. In **Settings › General**, click **Install** to link the `sidedesk` command into `~/.local/bin`.
-6. The first time only: System Settings › General › Sharing › switch **Screen Sharing** off and on once. (macOS only
-   lets Screen Sharing see a session after it has been switched on there; setup can't do that click. Sidedesk tells
-   you when it's needed.)
+## Get started
 
-## Connect an agent
+1. **Install.** Download the latest dmg from [Releases](https://github.com/grabwell-apps/sidedesk/releases) and drag
+   Grabwell Sidedesk to Applications. It isn't signed with an Apple Developer ID, so the first time macOS refuses to
+   open it. Open it once, then go to System Settings › Privacy & Security and click **Open Anyway**. Or run
+   `xattr -dr com.apple.quarantine "/Applications/Grabwell Sidedesk.app"` in Terminal.
+2. **Set up the agent account.** Open the app from the menu bar. Settings opens on first launch. Under
+   **Agent account**, click **Set Up…** and enter your administrator password.
+3. **Switch on Screen Sharing, once.** Go to System Settings › General › Sharing and switch **Screen Sharing** off
+   and on. macOS only lets Screen Sharing see the agent's session after it has been switched on there. Sidedesk
+   tells you when this is needed.
+4. **Install the command.** In **Settings › General**, click **Install**. This links `sidedesk` into `~/.local/bin`.
+5. **Connect your agent** (see below), then ask it to do something on Sidedesk.
 
-**Claude Code** (plugin: MCP server + skill):
+### Connect an agent
+
+**Claude Code**: install the plugin, which brings the MCP server and the skill:
 
 ```
 /plugin marketplace add grabwell-apps/sidedesk
 /plugin install sidedesk@grabwell
 ```
 
-**Claude Code**, MCP server only: `claude mcp add sidedesk -- ~/.local/bin/sidedesk mcp`
-
-**Claude Desktop, Cursor and other MCP apps**:
+**Claude Desktop, Cursor and other MCP apps**: add a server that runs `sidedesk mcp`:
 
 ```json
 {
@@ -59,55 +66,61 @@ command = "/Users/YOU/.local/bin/sidedesk"
 args = ["mcp"]
 ```
 
-**Agents that run commands** (skill): `mkdir -p ~/.claude/skills/sidedesk && sidedesk skill > ~/.claude/skills/sidedesk/SKILL.md`
+**Agents that run commands**: `mkdir -p ~/.claude/skills/sidedesk && sidedesk skill > ~/.claude/skills/sidedesk/SKILL.md`
 
-`sidedesk connect` prints all of these with your own paths, and Settings › Connect an agent copies them.
+`sidedesk connect` prints all of these with your own paths, and **Settings › Connect an agent** copies them for you.
 
-## Tools
+### What to ask
+
+- "On Sidedesk, open TextEdit, write a short note about today's meeting and save it to the Shared folder."
+- "Use Sidedesk to go through my app's first-run screens in Safari and tell me where a new user would get stuck."
+- "Open the settings of this app on Sidedesk and take a screenshot of every page."
+
+The agent checks each step with a screenshot. You can keep typing in your own apps the whole time.
+
+## What an agent can do
 
 | MCP tool | Command | What it does |
 |---|---|---|
 | `desk_status` | `sidedesk status` | Mode, readiness, screen size, open apps |
-| `desk_open` | `sidedesk open Safari https://example.com` | Opens an app (optionally a file or URL) on the desk |
-| `desk_screenshot` | `sidedesk screenshot` | A picture of the desk; its pixels are desk coordinates |
-| `desk_click` | `sidedesk click 400 300 [right\|double]` | Clicks (screen mode also takes element ids) |
+| `desk_open` | `sidedesk open Safari https://example.com` | Opens an app (optionally with a file or link) on the desk |
+| `desk_screenshot` | `sidedesk screenshot` | A picture of the desk; its pixels are the coordinates to click |
+| `desk_click` | `sidedesk click 400 300 [right\|double]` | Clicks |
 | `desk_type`, `desk_key` | `sidedesk type "hi"`, `sidedesk key cmd+s` | Types text, presses keys and shortcuts |
 | `desk_scroll` | `sidedesk scroll 400 300 10` | Scrolls at a point |
-| `desk_move`, `desk_drag` | `sidedesk drag 10 10 200 200` | Moves or drags the agent's own pointer (account mode) |
-| `desk_clipboard` | `sidedesk clipboard set "text"` | The agent account's own clipboard (account mode) |
+| `desk_move`, `desk_drag` | `sidedesk drag 10 10 200 200` | Moves or drags the agent's own pointer |
+| `desk_clipboard` | `sidedesk clipboard set "text"` | The agent's own clipboard |
 | `desk_apps`, `desk_close` | `sidedesk apps`, `sidedesk close Safari` | Lists and quits apps on the desk |
-| `desk_restart` | `sidedesk restart` | Starts the agent's session afresh (account mode) |
-| `desk_elements`, `desk_press`, `desk_focus`, `desk_set_value`, `desk_menu` | `sidedesk elements` … | Accessibility elements and menus (screen mode) |
+| `desk_restart` | `sidedesk restart` | Starts the agent's session afresh |
+| `desk_elements`, `desk_press`, `desk_focus`, `desk_set_value`, `desk_menu` | `sidedesk elements` … | Buttons, fields and menus by name (screen mode) |
 
-`sidedesk help` lists every command. Add `--json` for JSON and `--dry-run` to see what would happen.
-
-## How account mode works
-
-Sidedesk creates a hidden standard account (`sidedesk`) and signs it in to this Mac's own Screen Sharing server from
-its own built-in viewer, over the loopback address. Not asking for a session switch makes macOS start that account in
-a virtual session of its own. Pictures, pointer, keys and scrolling go through Screen Sharing, so nothing needs a
-permission inside that account. A small helper in the account (the same `sidedesk` tool, run by launchd) opens, lists
-and quits apps and shares the clipboard over a socket in `/Users/Shared/Sidedesk`. More detail, with what was
-measured: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
+`sidedesk help` lists every command. Add `--json` for JSON, or `--dry-run` to see what would happen.
 
 ## Security and privacy
 
-- **Local only.** The app listens on a Unix socket that only your own user can open. Any program you run can use it
-  while Sidedesk is on, as with any local tool you install; turn Sidedesk off from its menu when you don't want that.
-- **Screen Sharing is switched on.** It also accepts connections from your network, from accounts allowed to use it.
-  The agent account has a random 28-character password kept in your login keychain, and is a standard (not
-  administrator) account. You can limit Screen Sharing to specific users in System Settings › Sharing.
-- **The agent account is separate.** Its files, clipboard and apps are its own; give it files through
-  `/Users/Shared/Sidedesk/files`. It never signs in to an Apple Account, and the first-login helper only presses
-  "later" and "skip" choices (never terms or sign-ins).
-- **Your trackpad and keyboard settings.** A session signing in applies its own input settings to the one physical
-  trackpad, so Sidedesk copies yours into the agent account and puts yours back after it connects.
-- Nothing is sent anywhere. Screenshots stay in `~/Library/Caches/app.grabwell.sidedesk/Screenshots` (newest 20).
+- **Local only.** The app listens on a socket that only your own user can open. Any program you run can use it
+  while Sidedesk is on, as with any local tool you install. Turn Sidedesk off from its menu when you don't want that.
+- **Screen Sharing is switched on.** Screen Sharing also accepts connections from your network, from the accounts
+  allowed to use it. The agent account is a standard account, not an administrator, and has a random 28-character
+  password kept in your login keychain. You can limit Screen Sharing to specific users in System Settings › Sharing.
+- **The agent account is separate.** It has its own files, clipboard and apps. To give it files, put them in
+  `/Users/Shared/Sidedesk/files`. It never signs in to an Apple Account. On first login, the helper only presses
+  "later" and "skip" choices, never terms or sign-ins.
+- **Screen mode permissions.** Accessibility lets Sidedesk press buttons and type in apps on its screen. Screen
+  Recording lets it take screenshots of that screen only. Your own screens are never captured.
+- **Nothing is sent anywhere.** Screenshots stay in `~/Library/Caches/app.grabwell.sidedesk/Screenshots`, and only
+  the newest 20 are kept.
+
+How it works inside, and what was measured on macOS along the way: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
+
+## Requirements
+
+A Mac with Apple silicon and macOS 14.4 or later. Account mode was developed and tested on macOS 27.
 
 ## Removing it
 
-Quit the app and delete it. The agent account stays until you delete it. On macOS 27, deleting an account from a
-script needs an administrator's name and password typed in Terminal:
+Quit the app and delete it. The agent account stays until you delete it. On macOS 27, deleting an account from
+Terminal needs an administrator's name and password:
 
 ```
 sudo sysadminctl -deleteUser sidedesk -adminUser YOUR_ADMIN_NAME -adminPassword -
@@ -115,17 +128,14 @@ sudo sysadminctl -deleteUser sidedesk -adminUser YOUR_ADMIN_NAME -adminPassword 
 
 Then remove `/Users/Shared/Sidedesk` and the "Sidedesk account" item in Keychain Access.
 
-## Building
+## Build from source
 
 ```
-./scripts/build-app.sh          # build/Grabwell Sidedesk.app (release; ./scripts/build-app.sh debug for a debug build)
-swift test                      # tests use pretend systems: nothing on the Mac is touched
-./scripts/make-release.sh       # build/release: dmg, INSTALL.txt, SHA256SUMS.txt
+./scripts/build-app.sh          # build/Grabwell Sidedesk.app
+swift test                      # the tests use pretend systems: nothing on your Mac is touched
 ```
-
-The plugin's skill file is generated from the tool: `build/Grabwell\ Sidedesk.app/Contents/Helpers/sidedesk skill > plugins/sidedesk/skills/sidedesk/SKILL.md`.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Screen mode's virtual screen is adapted from Crisp (MIT): see
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+MIT: see [LICENSE](LICENSE). Screen mode's virtual screen is adapted from Crisp (MIT): see
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
