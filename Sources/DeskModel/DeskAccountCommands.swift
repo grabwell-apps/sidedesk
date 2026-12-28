@@ -5,36 +5,159 @@ import DeskCore
 /// `sidedesk …` commands when Sidedesk is an account of its own. The agent sees its screen and uses a real pointer
 /// and keyboard there, like a person would: screenshots, then clicks, typing and keys at coordinates.
 extension DeskModel {
+    /// Sets up (or repairs) an agent account. A new name next to a default account that exists already becomes a
+    /// second desk, and the default account's connection is left alone; otherwise it becomes the default.
     func setUp(account name: String, done: @escaping (CommandResult) -> Void) {
         guard !settingUp else { return done(.fail(.unavailable, "Setup is already running.")) }
+        let extra = name != prefs.account && (prefs.accounts.contains(name) || accountSystem.accountExists(prefs.account))
         settingUp = true
-        accountSystem.setUp(account: name) { [weak self] err in
+        let sys = accountDesk(name)
+        sys.setUp(account: name) { [weak self] err in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.settingUp = false
                 if let err { return done(.fail(.unavailable, err.message)) }
+                let wasStarted = self.isListed(name) && self.prefs.enabled && self.prefs.mode == .account
                 var p = self.prefs
-                p.account = name; p.mode = .account; p.enabled = true
+                if extra { if !p.accounts.contains(name) { p.accounts.append(name) } }
+                else { p.account = name; p.accounts.removeAll { $0 == name } }
+                p.mode = .account; p.enabled = true
                 self.prefs = p
-                self.accountSystem.start(account: name)
-                done(CommandResult(.ok, "The agent account “\(name)” is ready. Its session starts in the background (no user switch).",
-                                   .object(["account": .string(name)])))
+                // A repaired account that was connected already connects again; a new one was started by the change.
+                if wasStarted { sys.start(account: name) } else { self.syncAccounts() }
+                done(CommandResult(.ok, extra
+                    ? "The agent account “\(name)” is ready as a second desk, next to “\(self.prefs.account)”. Its session starts in the background (no user switch). Sessions that ask for a desk now get one of their own."
+                    : "The agent account “\(name)” is ready. Its session starts in the background (no user switch).",
+                    .object(["account": .string(name), "extra": .bool(extra)])))
             }
         }
     }
 
-    func handleAccount(_ cmd: String, _ rest: [String], app: String?, dry: Bool, done: @escaping (CommandResult) -> Void) {
+    func isListed(_ name: String) -> Bool { prefs.allAccounts.contains(name) }
+
+    // MARK: Several accounts: who works where
+
+    /// Forgets holders whose process has ended.
+    func pruneHolders() {
+        for (name, pid) in holders where !isAlive(pid) { holders[name] = nil }
+    }
+
+    private func recentlyUsedWithoutClaim(_ name: String) -> Bool {
+        unclaimedUse[name].map { Date().timeIntervalSince($0) < unclaimedHold } ?? false
+    }
+
+    /// A refusal because the account is taken (marked, so the MCP server can ask for another one).
+    private func busy(_ text: String) -> CommandResult {
+        var r = CommandResult.fail(.unavailable, text)
+        if case .object(var o) = r.json { o["busy"] = .bool(true); r.json = .object(o) }
+        return r
+    }
+
+    private func inUse(_ name: String) -> CommandResult {
+        busy("The agent account “\(name)” is in use by another session. Each session gets a desk of its own: restart this session's Sidedesk tools to be given a free one, or add an account (`sidedesk setup <new name>`, or Sidedesk › Settings › Agent accounts).")
+    }
+
+    private func notListed(_ name: String) -> CommandResult {
+        .fail(.notFound, "“\(name)” isn't one of Sidedesk's agent accounts (\(prefs.allAccounts.joined(separator: ", "))).", candidates: prefs.allAccounts)
+    }
+
+    /// Gives the asking session an agent account of its own: the one it holds already, the one it names, or a
+    /// free one. Extra accounts are handed out first, because requests that name no account (older clients, the
+    /// command line) go to the default one.
+    func claim(_ wanted: String?, holder: Int32?, dry: Bool) -> CommandResult {
+        guard prefs.mode == .account else {
+            return CommandResult(.ok, "Sidedesk is in screen mode: one screen, shared; there's no account to hold.", .object(["mode": .string("screen")]))
+        }
+        guard prefs.enabled else { return .fail(.unavailable, "Sidedesk is off. Turn it on in Sidedesk’s settings, or run `sidedesk on`.") }
+        guard let holder else { return .fail(.invalidArguments, "Only a running client can hold an account.") }
+        pruneHolders()
+        let mine = holders.first { $0.value == holder }?.key
+        let pick: String
+        if let wanted {
+            guard isListed(wanted) else { return notListed(wanted) }
+            if let h = holders[wanted], h != holder { return inUse(wanted) }
+            pick = wanted
+        } else if let mine {
+            pick = mine
+        } else {
+            let order = prefs.accounts.filter { $0 != prefs.account } + [prefs.account]
+            let free = order.filter { holders[$0] == nil && !recentlyUsedWithoutClaim($0) }
+            guard let first = free.first(where: { isReady(account: $0) }) ?? free.first else {
+                let taken = order.map { holders[$0] != nil ? "“\($0)” held by another session" : "“\($0)” in use by a session that doesn't hold it" }
+                return busy("Every agent account is in use (\(taken.joined(separator: "; "))). Add one with `sidedesk setup <new name>` (or Sidedesk › Settings › Agent accounts), or wait for a session to end.")
+            }
+            pick = first
+        }
+        if dry { return plan("hold the agent account “\(pick)” for this session.", ["account": .string(pick)]) }
+        if let mine, mine != pick { holders[mine] = nil }
+        holders[pick] = holder
+        let state = accountDesks[pick]?.state ?? .off
+        return CommandResult(.ok, "This session works in the agent account “\(pick)” (\(state.summary)).",
+                             .object(["account": .string(pick), "state": .string(state.summary), "ready": .bool(isReady(account: pick))]))
+    }
+
+    func release(holder: Int32?, dry: Bool) -> CommandResult {
+        let held = holders.filter { $0.value == holder }.map(\.key).sorted()
+        if dry { return plan("let go of \(held.isEmpty ? "nothing" : held.joined(separator: ", ")).", ["accounts": .array(held.map(JSON.string))]) }
+        for name in held { holders[name] = nil }
+        return CommandResult(.ok, held.isEmpty ? "This session held no agent account." : "Let go of \(held.joined(separator: ", ")).",
+                             .object(["released": .array(held.map(JSON.string))]))
+    }
+
+    func removeAccount(_ name: String?, dry: Bool) -> CommandResult {
+        guard let name else { return .fail(.invalidArguments, "sidedesk account remove <name>") }
+        if name == prefs.account { return .fail(.invalidArguments, "“\(name)” is the default agent account. Make another one the default first (`sidedesk account <name>`).") }
+        guard prefs.accounts.contains(name) else { return notListed(name) }
+        if dry { return plan("stop using the agent account “\(name)” (the account stays on this Mac).", ["account": .string(name)]) }
+        prefs.accounts.removeAll { $0 == name }
+        return CommandResult(.ok, "Sidedesk no longer uses “\(name)”. The account stays on this Mac (remove it in System Settings › Users & Groups if you like); `sidedesk setup \(name)` brings it back.",
+                             .object(["account": .string(name)]))
+    }
+
+    func accountsResult(holder: Int32?) -> CommandResult {
+        pruneHolders()
+        var lines: [String] = [], list: [JSON] = []
+        for name in prefs.allAccounts {
+            let state = accountDesks[name]?.state ?? .off
+            let h = holders[name]
+            let who = h == nil ? (recentlyUsedWithoutClaim(name) ? "in use by a session that doesn't hold it" : "free")
+                               : (h == holder ? "yours" : "held by another session")
+            lines.append("\(name)\(name == prefs.account ? " (default)" : ""): \(prefs.enabled ? state.summary : "off"), \(who)")
+            list.append(.object(["account": .string(name), "default": .bool(name == prefs.account), "state": .string(state.summary),
+                                 "ready": .bool(isReady(account: name)), "held": .bool(h != nil), "yours": .bool(h != nil && h == holder)]))
+        }
+        return CommandResult(.ok, lines.joined(separator: "\n"), .object(["accounts": .array(list)]))
+    }
+
+    func handleAccount(_ cmd: String, _ rest: [String], app: String?, dry: Bool, account: String? = nil, holder: Int32? = nil,
+                       done: @escaping (CommandResult) -> Void) {
+        let name = account ?? prefs.account
+        guard isListed(name) else {
+            var r = notListed(name)
+            if case .object(var o) = r.json { o["accountGone"] = .bool(true); r.json = .object(o) }
+            return done(r)
+        }
+        // Looking (screenshots, the app list, reading the clipboard) is open to anyone; acting needs the account to
+        // be free or this session's own.
+        let looks = ["apps", "screenshot", "shot"].contains(cmd) || (cmd == "clipboard" && rest.first?.lowercased() != "set")
+        if !looks && !dry {
+            pruneHolders()
+            if let h = holders[name], h != holder { return done(inUse(name)) }
+            if account != nil, let holder { holders[name] = holder }   // naming an account holds it (claims end when the app quits)
+            else { unclaimedUse[name] = Date() }
+        }
+        let accountSystem = accountDesk(name)
         if cmd == "restart" {
-            if dry { return done(plan("start the agent account's session afresh.", [:])) }
+            if dry { return done(plan("start the agent account's session afresh.", ["account": .string(name)])) }
             accountSystem.restartSession { err in
-                done(err.map { .fail(.unavailable, $0.message) } ?? CommandResult(.ok, "Restarting the agent's session; it's back in a few seconds.", .object([:])))
+                done(err.map { .fail(.unavailable, $0.message) } ?? CommandResult(.ok, "Restarting the agent's session; it's back in a few seconds.", .object(["account": .string(name)])))
             }
             return
         }
-        guard isReady else {
+        guard isReady(account: name) else {
             let s = accountSystem.state
-            return done(CommandResult(.unavailable, "The agent account isn't connected (\(s.summary)).\(s.advice.map { " " + $0 } ?? "")",
-                                      .object(["state": .string(s.summary), "advice": s.advice.map(JSON.string) ?? .null])))
+            return done(CommandResult(.unavailable, "The agent account “\(name)” isn't connected (\(s.summary)).\(s.advice.map { " " + $0 } ?? "")",
+                                      .object(["account": .string(name), "state": .string(s.summary), "advice": s.advice.map(JSON.string) ?? .null])))
         }
         let size = accountSystem.screenSize
         func point(_ a: [String], _ i: Int) -> CGPoint? {
@@ -57,7 +180,7 @@ extension DeskModel {
 
         switch cmd {
         case "apps":
-            done(accountAppsResult())
+            done(accountAppsResult(name))
         case "open":
             guard let name = rest.first else { return done(.fail(.invalidArguments, "sidedesk open <app> [file|url]")) }
             let doc = rest.count > 1 ? rest.dropFirst().joined(separator: " ") : nil
@@ -96,9 +219,9 @@ extension DeskModel {
                             let url = try self.save(shot.png, to: rest.first)
                             self.lastShot = url
                             var text = url.path
-                            if self.accountSystem.state == .blackScreen { text += "\n" + (AccountDeskState.blackScreen.advice ?? "") }
+                            if accountSystem.state == .blackScreen { text += "\n" + (AccountDeskState.blackScreen.advice ?? "") }
                             done(CommandResult(.ok, text, .object(["path": .string(url.path), "width": .number(Double(shot.width)), "height": .number(Double(shot.height)),
-                                                                   "black": .bool(self.accountSystem.state == .blackScreen)])))
+                                                                   "black": .bool(accountSystem.state == .blackScreen)])))
                         } catch {
                             done(.fail(.unavailable, "Couldn't save the screenshot: \(error.localizedDescription)"))
                         }
@@ -131,11 +254,11 @@ extension DeskModel {
             let text = rest.joined(separator: " ")
             guard !text.isEmpty else { return done(.fail(.invalidArguments, "sidedesk type <text>")) }
             if dry { return done(plan("type \(text.count) characters in the agent account.", ["characters": .number(Double(text.count))])) }
-            front { self.accountSystem.type(text, completion: finish("Typed \(text.count) characters", ["characters": .number(Double(text.count))])) }
+            front { accountSystem.type(text, completion: finish("Typed \(text.count) characters", ["characters": .number(Double(text.count))])) }
         case "key", "keys":
             guard let k = rest.first, RFBKeys.parse(k) != nil else { return done(.fail(.invalidArguments, "sidedesk key <keys>, e.g. return, tab, escape, cmd+a, shift+tab, up")) }
             if dry { return done(plan("press \(k) in the agent account.", ["keys": .string(k)])) }
-            front { _ = self.accountSystem.key(k, completion: finish("Pressed \(k)", ["keys": .string(k)])) }
+            front { _ = accountSystem.key(k, completion: finish("Pressed \(k)", ["keys": .string(k)])) }
         case "scroll":
             guard let p = point(rest, 0), rest.count >= 3, let n = Int(rest[2]) else { return done(.fail(.invalidArguments, "sidedesk scroll <x> <y> <lines>")) }
             guard inside(p) else { return done(outside(p)) }
@@ -166,23 +289,31 @@ extension DeskModel {
         }
     }
 
-    func accountAppsResult() -> CommandResult {
-        let list = accountApps
+    func accountAppsResult(_ name: String) -> CommandResult {
+        let list = accountAppsByAccount[name] ?? []
         let text = list.isEmpty ? "No apps open in the agent account." : list.map { "\($0.name)\($0.active ? " (in front)" : "")" }.joined(separator: "\n")
         return CommandResult(.ok, text, .object(["apps": .array(list.map { .object(["app": .string($0.name), "pid": .number(Double($0.pid)), "active": .bool($0.active)]) })]))
     }
 
-    func accountStatus() -> CommandResult {
-        let s = accountSystem.state, size = accountSystem.screenSize
-        var lines = ["Sidedesk: \(prefs.enabled ? "on" : "off"), in its own account “\(prefs.account)”: \(s.summary)"
-                     + (isReady ? ", screen \(Int(size.width))×\(Int(size.height))" : "")]
+    /// Status of one agent account (the one this session works in), with the others listed when there are several.
+    func accountStatus(_ requested: String, holder: Int32? = nil) -> CommandResult {
+        let name = isListed(requested) ? requested : prefs.account
+        let d = accountDesks[name]
+        let s = prefs.enabled ? (d?.state ?? .off) : .off, size = d?.screenSize ?? .zero
+        let ready = isReady(account: name)
+        let apps = accountAppsByAccount[name] ?? []
+        var lines = ["Sidedesk: \(prefs.enabled ? "on" : "off"), in its own account “\(name)”: \(s.summary)"
+                     + (ready ? ", screen \(Int(size.width))×\(Int(size.height))" : "")]
         if let a = s.advice { lines.append(a) }
-        if isReady { lines.append(accountApps.isEmpty ? "No apps open yet: `sidedesk open <app>`." : "Apps: " + accountApps.map { $0.name + ($0.active ? " (in front)" : "") }.joined(separator: ", ")) }
+        if ready { lines.append(apps.isEmpty ? "No apps open yet: `sidedesk open <app>`." : "Apps: " + apps.map { $0.name + ($0.active ? " (in front)" : "") }.joined(separator: ", ")) }
+        let others = prefs.allAccounts.filter { $0 != name }
+        if !others.isEmpty { lines.append("Other agent accounts: " + others.joined(separator: ", ") + " (`sidedesk accounts`).") }
         return CommandResult(.ok, lines.joined(separator: "\n"), .object([
-            "enabled": .bool(prefs.enabled), "mode": .string("account"), "account": .string(prefs.account),
-            "ready": .bool(isReady), "state": .string(s.summary), "advice": s.advice.map(JSON.string) ?? .null,
+            "enabled": .bool(prefs.enabled), "mode": .string("account"), "account": .string(name),
+            "default": .bool(name == prefs.account), "accounts": .array(prefs.allAccounts.map(JSON.string)),
+            "ready": .bool(ready), "state": .string(s.summary), "advice": s.advice.map(JSON.string) ?? .null,
             "width": .number(size.width), "height": .number(size.height),
-            "apps": .array(accountApps.map { .object(["app": .string($0.name), "pid": .number(Double($0.pid)), "active": .bool($0.active)]) }),
+            "apps": .array(apps.map { .object(["app": .string($0.name), "pid": .number(Double($0.pid)), "active": .bool($0.active)]) }),
         ]))
     }
 }

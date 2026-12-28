@@ -16,8 +16,10 @@ public enum DeskMode: String, Codable, Sendable, CaseIterable {
 public struct DeskPrefs: Codable, Equatable, Sendable {
     public var enabled = false
     public var mode = DeskMode.account
-    /// The agent's own account (account mode).
+    /// The agent's own account (account mode): the default one, used by requests that name no account.
     public var account = AgentAccount.defaultName
+    /// More agent accounts kept connected beside `account`, so several agent sessions each get a desk of their own.
+    public var accounts: [String] = []
     /// In points.
     public var width = 1440
     public var height = 900
@@ -31,8 +33,10 @@ public struct DeskPrefs: Codable, Equatable, Sendable {
         self.init()
         enabled = c(.enabled, enabled); width = c(.width, width); height = c(.height, height)
         hiDPI = c(.hiDPI, hiDPI); cornerPlacement = c(.cornerPlacement, cornerPlacement)
-        mode = c(.mode, mode); account = c(.account, account)
+        mode = c(.mode, mode); account = c(.account, account); accounts = c(.accounts, accounts)
     }
+    /// Every agent account in use, the default first.
+    public var allAccounts: [String] { [account] + accounts.filter { $0 != account } }
 }
 
 /// An app the agent works in. Its windows are kept on the desk.
@@ -49,16 +53,25 @@ public final class DeskModel: ObservableObject {
     public static let displayName = "Sidedesk"
     public static let sizes: [(Int, Int)] = [(1280, 800), (1440, 900), (1600, 1000), (1920, 1080), (1920, 1200)]
     public let system: DeskSystem
-    public let accountSystem: AccountDeskSystem
+    /// One Screen Sharing connection per agent account (account mode).
+    public private(set) var accountDesks: [String: AccountDeskSystem] = [:]
+    /// Accounts whose connection has been started since the last rebuild.
+    private var startedAccounts: Set<String> = []
+    /// The connection given at init, used for the first account that needs one (the default, normally).
+    private var spareDesk: AccountDeskSystem?
+    private let makeAccountDesk: () -> AccountDeskSystem
     private let screens: VirtualScreens
     private let store: SettingsStore<DeskPrefs>
     @Published public var prefs: DeskPrefs {
         didSet {
             guard prefs != oldValue else { return }
             store.save(prefs)
-            if prefs.enabled != oldValue.enabled || prefs.mode != oldValue.mode || prefs.account != oldValue.account
+            if prefs.enabled != oldValue.enabled || prefs.mode != oldValue.mode
                 || (prefs.enabled && prefs.mode == .screen && (prefs.width, prefs.height, prefs.hiDPI) != (oldValue.width, oldValue.height, oldValue.hiDPI)) {
                 rebuild()
+            } else if prefs.allAccounts != oldValue.allAccounts {
+                // Adding or removing an account leaves the other accounts' connections alone.
+                syncAccounts()
             }
         }
     }
@@ -67,9 +80,18 @@ public final class DeskModel: ObservableObject {
     /// Where keystrokes go when no app is named: the app last opened or clicked.
     @Published public private(set) var current: Int32?
     @Published public internal(set) var lastShot: URL?
-    /// Apps running in the agent account (account mode), refreshed every two seconds.
-    @Published public internal(set) var accountApps: [AccountApp] = []
-    @Published public private(set) var accountState: AccountDeskState = .off
+    /// Apps running in each agent account (account mode), refreshed every two seconds.
+    @Published public internal(set) var accountAppsByAccount: [String: [AccountApp]] = [:]
+    /// Each agent account's connection state (published so windows follow it).
+    @Published public private(set) var accountStates: [String: AccountDeskState] = [:]
+    /// Which session holds which agent account: the process id of its MCP server (or other client).
+    @Published public internal(set) var holders: [String: Int32] = [:]
+    /// When a request that named no account last acted on one (older clients, the command line): such an account
+    /// isn't handed to a new session for `unclaimedHold`, so a session already working there isn't joined by another.
+    var unclaimedUse: [String: Date] = [:]
+    public var unclaimedHold: TimeInterval = 30 * 60
+    /// Whether a holder's process still runs (claims end when it does).
+    public var isAlive: (Int32) -> Bool = { pid in kill(pid, 0) == 0 || errno == EPERM }
     @Published public internal(set) var settingUp = false
     public let shotsDirectory: URL
     private var timer: Timer?
@@ -80,19 +102,61 @@ public final class DeskModel: ObservableObject {
     /// How long `open` waits for a window.
     public var windowTimeout: TimeInterval = 15
 
-    public init(system: DeskSystem, account: AccountDeskSystem = FakeAccountDesk(), screens: VirtualScreens,
-                defaults: UserDefaults = .standard, shotsDirectory: URL? = nil) {
+    /// `account` is the connection for the first agent account; `makeAccount` makes one for each further account.
+    public init(system: DeskSystem, account: AccountDeskSystem = FakeAccountDesk(), makeAccount: (() -> AccountDeskSystem)? = nil,
+                screens: VirtualScreens, defaults: UserDefaults = .standard, shotsDirectory: URL? = nil) {
         self.system = system
-        self.accountSystem = account
+        spareDesk = account
+        makeAccountDesk = makeAccount ?? { FakeAccountDesk() }
         self.screens = screens
         store = SettingsStore(defaults: defaults, key: "Sidedesk")
         prefs = store.load(DeskPrefs())
         self.shotsDirectory = shotsDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("app.grabwell.sidedesk/Screenshots", isDirectory: true)
-        account.onChange = { [weak self] in
-            MainActor.assumeIsolated { self?.accountState = self?.accountSystem.state ?? .off }
-        }
         if prefs.enabled { rebuild() }
+    }
+
+    // MARK: Agent accounts
+
+    /// The default account's connection.
+    public var accountSystem: AccountDeskSystem { accountDesk(prefs.account) }
+    public var accountState: AccountDeskState { accountDesks[prefs.account]?.state ?? .off }
+    public var accountApps: [AccountApp] { accountAppsByAccount[prefs.account] ?? [] }
+
+    /// The connection for an account, made (not started) when first asked for.
+    public func accountDesk(_ name: String) -> AccountDeskSystem {
+        if let d = accountDesks[name] { return d }
+        let d = spareDesk ?? makeAccountDesk()
+        spareDesk = nil
+        d.onChange = { [weak self, weak d] in
+            MainActor.assumeIsolated {
+                guard let self, let d, self.accountDesks[name] === d else { return }
+                self.accountStates[name] = d.state
+            }
+        }
+        accountDesks[name] = d
+        return d
+    }
+
+    public func isReady(account name: String) -> Bool {
+        guard prefs.enabled, prefs.mode == .account, let d = accountDesks[name] else { return false }
+        return d.state == .ready || d.state == .blackScreen
+    }
+
+    /// Starts a connection for every listed account that has none yet, and ends those of accounts no longer listed.
+    func syncAccounts() {
+        let listed = prefs.allAccounts
+        for name in Array(accountDesks.keys) where !listed.contains(name) {
+            accountDesks[name]?.stop()
+            accountDesks[name] = nil
+            startedAccounts.remove(name)
+            accountStates[name] = nil; accountAppsByAccount[name] = nil; holders[name] = nil; unclaimedUse[name] = nil
+        }
+        guard prefs.enabled, prefs.mode == .account else { return }
+        for name in listed where !startedAccounts.contains(name) {
+            startedAccounts.insert(name)
+            accountDesk(name).start(account: name)
+        }
     }
 
     /// Global screen rectangle of the desk (zero until it's online).
@@ -102,13 +166,14 @@ public final class DeskModel: ObservableObject {
     }
     public var isReady: Bool {
         guard prefs.enabled else { return false }
-        if prefs.mode == .account { return accountSystem.state == .ready || accountSystem.state == .blackScreen }
+        if prefs.mode == .account { return isReady(account: prefs.account) }
         return bounds.width > 0
     }
 
     public func shutdown() {
         timer?.invalidate(); timer = nil
-        accountSystem.stop()
+        for d in accountDesks.values { d.stop() }
+        startedAccounts = []
         if let id = displayID { screens.destroy(id) }
         displayID = nil
     }
@@ -116,11 +181,12 @@ public final class DeskModel: ObservableObject {
     private func rebuild() {
         timer?.invalidate(); timer = nil
         if let id = displayID { screens.destroy(id); displayID = nil }
-        apps = []; current = nil; placed = false; accountApps = []
-        accountSystem.stop()
+        apps = []; current = nil; placed = false; accountAppsByAccount = [:]
+        for d in accountDesks.values { d.stop() }
+        startedAccounts = []
         guard prefs.enabled else { return }
         if prefs.mode == .account {
-            accountSystem.start(account: prefs.account)
+            syncAccounts()
             timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refreshAccountApps() }
             }
@@ -135,14 +201,20 @@ public final class DeskModel: ObservableObject {
 
     /// Once a second: put the desk at a corner when it first appears, forget apps that quit, and bring back any
     /// window of a desk app that isn't on the desk (new windows, or ones the app moved).
-    /// Account mode, every two seconds: which apps run in the agent account.
+    /// Account mode, every two seconds: which apps run in each agent account.
     public func refreshAccountApps() {
-        guard prefs.mode == .account, isReady else { if !accountApps.isEmpty { accountApps = [] }; return }
-        accountSystem.helper("apps", [:]) { [weak self] r in
-            MainActor.assumeIsolated {
-                guard let self, case .success(let o) = r else { return }
-                let list = Self.apps(from: o)
-                if list != self.accountApps { self.accountApps = list }
+        guard prefs.enabled, prefs.mode == .account else { if !accountAppsByAccount.isEmpty { accountAppsByAccount = [:] }; return }
+        for name in prefs.allAccounts {
+            guard isReady(account: name), let d = accountDesks[name] else {
+                if accountAppsByAccount[name] != nil { accountAppsByAccount[name] = nil }
+                continue
+            }
+            d.helper("apps", [:]) { [weak self] r in
+                MainActor.assumeIsolated {
+                    guard let self, case .success(let o) = r else { return }
+                    let list = Self.apps(from: o)
+                    if list != self.accountAppsByAccount[name] { self.accountAppsByAccount[name] = list }
+                }
             }
         }
     }
@@ -184,7 +256,8 @@ public final class DeskModel: ObservableObject {
     public static let usage = deskUsage
 
     /// Runs a command. Slow ones (open, screenshot) answer later. A leading "desk" (older clients) is ignored.
-    public func handle(_ a: [String], dry: Bool, done: @escaping (CommandResult) -> Void) {
+    /// `account` names the agent account (nil: the default one); `holder` is the asking process (claims).
+    public func handle(_ a: [String], dry: Bool, account: String? = nil, holder: Int32? = nil, done: @escaping (CommandResult) -> Void) {
         var args = a
         if args.first?.lowercased() == "desk" { args.removeFirst() }
         let take = args.contains("--take")
@@ -195,7 +268,10 @@ public final class DeskModel: ObservableObject {
         let rest = Array(args.dropFirst())
 
         switch cmd {
-        case "status", "list": return done(status())
+        case "status", "list": return done(prefs.mode == .account ? accountStatus(account ?? prefs.account, holder: holder) : status())
+        case "accounts": return done(accountsResult(holder: holder))
+        case "claim": return done(claim(rest.first, holder: holder, dry: dry))
+        case "release": return done(release(holder: holder, dry: dry))
         case "on", "off":
             let on = cmd == "on"
             if dry { return done(plan("turn Sidedesk \(cmd).", ["enabled": .bool(on)])) }
@@ -210,12 +286,16 @@ public final class DeskModel: ObservableObject {
             prefs.mode = m
             return done(CommandResult(.ok, m == .screen ? "Sidedesk: a screen next to yours." : "Sidedesk: an account of its own (\(prefs.account)).", .object(["mode": .string(m.rawValue)])))
         case "account":
+            if rest.first?.lowercased() == "remove" { return done(removeAccount(rest.dropFirst().first, dry: dry)) }
             guard let name = rest.first, name.range(of: "^[a-z_][a-z0-9_-]{1,30}$", options: .regularExpression) != nil else {
                 return done(.fail(.invalidArguments, "sidedesk account <name> (an account set up with `sidedesk setup`)"))
             }
-            if dry { return done(plan("use the agent account “\(name)”.", ["account": .string(name)])) }
-            prefs.account = name
-            return done(CommandResult(.ok, "Agent account: \(name)", .object(["account": .string(name)])))
+            if dry { return done(plan("make “\(name)” the default agent account.", ["account": .string(name)])) }
+            var p = prefs
+            p.account = name
+            p.accounts.removeAll { $0 == name }
+            prefs = p
+            return done(CommandResult(.ok, "Default agent account: \(name)", .object(["account": .string(name)])))
         case "setup":
             let name = rest.first ?? prefs.account
             if dry { return done(plan("set up the agent account “\(name)” (macOS asks for an administrator password).", ["account": .string(name)])) }
@@ -230,7 +310,7 @@ public final class DeskModel: ObservableObject {
         }
 
         guard prefs.enabled else { return done(.fail(.unavailable, "Sidedesk is off. Turn it on in Sidedesk’s settings, or run `sidedesk on`.")) }
-        if prefs.mode == .account { return handleAccount(cmd, rest, app: appArg, dry: dry, done: done) }
+        if prefs.mode == .account { return handleAccount(cmd, rest, app: appArg, dry: dry, account: account, holder: holder, done: done) }
         guard isReady else { return done(.fail(.unavailable, "The desk screen is still starting. Try again in a second.")) }
         guard system.accessibilityGranted else { return done(.fail(.unavailable, DeskError.accessibilityNeeded.message)) }
 
@@ -364,7 +444,7 @@ public final class DeskModel: ObservableObject {
     }
 
     public func status() -> CommandResult {
-        if prefs.mode == .account { return accountStatus() }
+        if prefs.mode == .account { return accountStatus(prefs.account) }
         let b = bounds
         var lines = ["Sidedesk: \(prefs.enabled ? (isReady ? "on, \(Int(b.width))×\(Int(b.height))" : "starting") : "off")"]
         lines.append("Accessibility: \(system.accessibilityGranted ? "allowed" : "not allowed")  Screen Recording: \(system.screenRecordingGranted ? "allowed" : "not allowed (screenshots)")")

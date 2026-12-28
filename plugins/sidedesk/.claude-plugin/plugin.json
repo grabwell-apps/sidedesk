@@ -1,6 +1,6 @@
 {
   "name": "sidedesk",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Work in Mac apps on Sidedesk without touching the user's screen, pointer or keyboard: MCP tools to open apps, take screenshots, click, type, press keys, scroll and drag, plus a skill on how to use them. Needs the Grabwell Sidedesk app running.",
   "author": { "name": "Grabwell Utilities" },
   "homepage": "https://github.com/grabwell-apps/sidedesk",

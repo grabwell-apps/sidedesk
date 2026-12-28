@@ -12,9 +12,11 @@ public final class LocalControlServer {
 
     final class Client {
         let fd: Int32
+        /// The process on the other end (an MCP server holds its agent account for as long as it runs).
+        let pid: Int32?
         var source: DispatchSourceRead?
         var buffer = Data()
-        init(fd: Int32) { self.fd = fd }
+        init(fd: Int32, pid: Int32?) { self.fd = fd; self.pid = pid }
     }
 
     public init(desk: DeskModel, path: String = LocalControlPath.socket()) {
@@ -74,7 +76,9 @@ public final class LocalControlServer {
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
-        let c = Client(fd: fd)
+        var pid: pid_t = 0
+        var len = socklen_t(MemoryLayout<pid_t>.size)
+        let c = Client(fd: fd, pid: getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) == 0 && pid > 0 ? pid : nil)
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
         src.setEventHandler { [weak self, weak c] in
             guard let c else { return }
@@ -110,7 +114,7 @@ public final class LocalControlServer {
             send(.fail(.protocolMismatch, "The command line and the app are different versions: update both (protocol \(req.protocolVersion) vs \(controlProtocolVersion))."), to: c)
             return
         }
-        desk.handle(req.args, dry: req.dryRun) { [weak self, weak c] result in
+        desk.handle(req.args, dry: req.dryRun, account: req.account, holder: c.pid) { [weak self, weak c] result in
             guard let self, let c, self.clients[c.fd] === c else { return }
             self.send(result, to: c)
         }

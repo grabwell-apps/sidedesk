@@ -136,7 +136,10 @@ public final class MacAccountDesk: AccountDeskSystem {
                     guard gen == self.generation, self.wanted else { return }
                     if !alive { return self.reconnect(after: 1) }
                     if black == false, self.state == .blackScreen { self.state = .ready }
-                    if !self.prepared { self.sendPrepare(tries: 0); self.startPilot() }
+                    if !self.prepared { self.sendPrepare(tries: 0) }
+                    // Again every check: a pilot that ran out of steps, or missed a screen it couldn't read yet,
+                    // picks up while Setup Assistant still runs (it stops at once when it doesn't).
+                    self.startPilot()
                 }
             }
         }

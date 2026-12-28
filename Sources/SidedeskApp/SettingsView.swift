@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var installed = CommandLineTool.installed
     @State private var loginItem = SMAppService.mainApp.status == .enabled
     @State private var previewTicks = 0
+    @State private var newAccount = ""
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -93,7 +94,37 @@ struct SettingsView: View {
                     }
                 }
             }
+            if exists { moreAccounts }
         }
+    }
+
+    /// Further agent accounts: one desk per agent session, so several agents work at once without sharing a screen.
+    @ViewBuilder private var moreAccounts: some View {
+        ForEach(desk.prefs.accounts.filter { $0 != desk.prefs.account }, id: \.self) { name in
+            let st = desk.prefs.enabled ? (desk.accountStates[name] ?? .off) : .off
+            HStack {
+                Label("“\(name)”: \(desk.prefs.enabled ? st.summary : "set up")\(desk.holders[name] != nil ? ", in use by a session" : "")",
+                      systemImage: st == .ready ? "checkmark.circle.fill" : "circle.dashed")
+                    .foregroundStyle(st == .ready ? .green : .secondary)
+                Spacer()
+                Button("Repair…") {
+                    desk.handle(["setup", name], dry: false) { r in if r.code != .ok && !r.text.contains("cancelled") { alertUser(r.text) } }
+                }.disabled(desk.settingUp)
+                Button("Remove") { desk.handle(["account", "remove", name], dry: false) { _ in } }
+            }
+        }
+        HStack {
+            TextField("Another desk: a short name, e.g. sidedesk2", text: $newAccount)
+                .textFieldStyle(.roundedBorder).frame(maxWidth: 280)
+            Button("Add Desk…") {
+                desk.handle(["setup", newAccount], dry: false) { r in
+                    if r.code == .ok { newAccount = "" } else if !r.text.contains("cancelled") { alertUser(r.text) }
+                }
+            }.disabled(desk.settingUp || newAccount.range(of: "^[a-z_][a-z0-9_-]{1,30}$", options: .regularExpression) == nil
+                       || desk.prefs.allAccounts.contains(newAccount))
+        }
+        Text("Each agent session is given a desk of its own, so two agents never share a screen. Every desk is another hidden account with its own session, which uses about 0.5–1.5 GB of memory while it runs.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private var permissionsGroup: some View {

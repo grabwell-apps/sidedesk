@@ -14,6 +14,10 @@ Free and open source. Part of Grabwell Utilities.
 - **A desk in its own account.** By default Sidedesk runs a hidden macOS account in the background, with its own
   screen, pointer, keyboard and clipboard. Nothing appears on your screen and you never switch users. The agent
   works the way a person would: it takes a screenshot, then clicks and types at what it sees, in any app.
+- **A desk for each agent.** Run several agents at once: add more desks in Settings, each another hidden account
+  with its own screen, pointer, keyboard and clipboard. Every agent session is given a desk of its own
+  automatically, so two agents never click on the same screen. Add a desk when you need one and remove it when you
+  don't; the others keep working.
 - **Or a screen next to yours.** Screen mode adds a virtual screen to your own session instead. Apps there are driven
   through Accessibility, so the agent can read buttons, fields and menus by name.
 - **Your clipboard stays yours.** In account mode the agent copies and pastes with its own clipboard. Your trackpad
@@ -38,6 +42,8 @@ Free and open source. Part of Grabwell Utilities.
    tells you when this is needed.
 4. **Install the command.** In **Settings › General**, click **Install**. This links `sidedesk` into `~/.local/bin`.
 5. **Connect your agent** (see below), then ask it to do something on Sidedesk.
+6. **More agents at once?** Under **Agent account**, type a short name (for example `sidedesk2`) and click
+   **Add Desk…**. Each desk is a whole macOS session, so it uses about 1 GB of memory while it runs.
 
 ### Connect an agent
 

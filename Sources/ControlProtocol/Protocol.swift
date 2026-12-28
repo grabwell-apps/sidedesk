@@ -66,7 +66,10 @@ public struct CommandRequest: Codable, Equatable, Sendable {
     public var args: [String]
     public var dryRun = false
     public var protocolVersion = controlProtocolVersion
-    public init(_ args: [String], dryRun: Bool = false) { self.args = args; self.dryRun = dryRun }
+    /// Which agent account the command is for (account mode with several accounts). nil: the default account.
+    /// Optional and new in 0.2, so older apps simply ignore it and older clients never send it.
+    public var account: String?
+    public init(_ args: [String], dryRun: Bool = false, account: String? = nil) { self.args = args; self.dryRun = dryRun; self.account = account }
 }
 
 /// Where the app listens for its command line: a socket only this user can open. Never on the network.
@@ -146,9 +149,13 @@ public let deskUsage = """
     on|off                                  turn Sidedesk on or off
     mode account|screen                     an account of its own (own pointer, keyboard and clipboard),
                                             or a screen next to yours
-    setup [account]                         create the agent account (asks for an admin password once)
+    setup [account]                         create an agent account (asks for an admin password once); with
+                                            one set up already, a new name adds a second desk
     restart                                 start the agent account's session afresh
-    account <name>                          use another agent account (one set up already)
+    account <name>                          make another agent account the default (one set up already)
+    accounts                                every agent account, its state and which session holds it
+    account remove <name>                   stop using an extra agent account (the account stays on the Mac)
+    claim [account] | release               hold an agent account for this session (MCP does this itself)
     size <WxH> [hidpi]                      change the desk screen's size (screen mode)
     open <app> [file|url] [--take]          open an app on the desk
     close <app>                             quit an app on the desk

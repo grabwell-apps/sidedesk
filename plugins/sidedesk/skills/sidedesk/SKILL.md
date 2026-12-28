@@ -32,9 +32,13 @@ status                                  where the desk is, its state, apps, perm
 on|off                                  turn Sidedesk on or off
 mode account|screen                     an account of its own (own pointer, keyboard and clipboard),
                                         or a screen next to yours
-setup [account]                         create the agent account (asks for an admin password once)
+setup [account]                         create an agent account (asks for an admin password once); with
+                                        one set up already, a new name adds a second desk
 restart                                 start the agent account's session afresh
-account <name>                          use another agent account (one set up already)
+account <name>                          make another agent account the default (one set up already)
+accounts                                every agent account, its state and which session holds it
+account remove <name>                   stop using an extra agent account (the account stays on the Mac)
+claim [account] | release               hold an agent account for this session (MCP does this itself)
 size <WxH> [hidpi]                      change the desk screen's size (screen mode)
 open <app> [file|url] [--take]          open an app on the desk
 close <app>                             quit an app on the desk
@@ -57,6 +61,9 @@ menu "<Menu > Item>" [--app <app>]      choose a menu command, e.g. "File > Save
 - Coordinates are points of the desk's screen, the same as the screenshot's pixels.
 - In account mode, long text is faster through the clipboard: `desk_clipboard` with the text, then `desk_key cmd+v`.
 - If the screen shows a lock screen or stops answering, `sidedesk restart` starts the agent's session afresh.
+- With several agent accounts, each MCP session is given one of its own (desk_status names it), so two agents never
+  share a screen. If every account is taken, the tools say so: ask the user to add one in Sidedesk's settings.
+  From the command line, `--account <name>` (or SIDEDESK_ACCOUNT) picks the account; `sidedesk accounts` lists them.
 - Screen mode: only apps on the desk can be touched. An app the user already has open is refused unless you pass
   --take (take: true), which moves all its windows to the desk: only when the user asked.
 - Add `--json` for JSON (automatic when piped) and `--dry-run` to see what would happen. Exit codes: 0 ok,

@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 let socketPath = LocalControlPath.socket()
 let appName = "Grabwell Sidedesk"
 let executableName = "Sidedesk"
-let version = "0.1.0"
+let version = "0.2.0"
 
 func eprint(_ s: String) { FileHandle.standardError.write((s + "\n").data(using: .utf8)!) }
 func out(_ s: String) { FileHandle.standardOutput.write((s + "\n").data(using: .utf8)!) }
@@ -34,6 +34,10 @@ func notConnected() -> CommandResult {
     .fail(.appNotRunning, "\(appName) isn't running. Open it (it lives in the menu bar), then try again.")
 }
 
+/// The agent account to work in, when it's pinned: `--account <name>` or SIDEDESK_ACCOUNT. Without it the command
+/// line uses the default account, and the MCP server asks the app for an account of its own (see `sessionAccount`).
+var pinnedAccount: String? = ProcessInfo.processInfo.environment["SIDEDESK_ACCOUNT"].flatMap { $0.isEmpty ? nil : $0 }
+
 func call(_ req: CommandRequest) -> CommandResult {
     do { return try LocalControlClient.request(req, path: socketPath) }
     catch { return notConnected() }
@@ -45,6 +49,10 @@ let usage = "Usage: sidedesk <command> [--json] [--dry-run]\n\n" + deskUsage + "
     connect [claude-code|claude-desktop|cursor|codex|skill]
                                             how to connect an agent app
     version                                 this tool's version
+
+    --account <name>                        work in that agent account (or set SIDEDESK_ACCOUNT); without it,
+                                            commands go to the default account and each MCP session is given
+                                            an account of its own
     """
 
 // MARK: Skill text
@@ -87,6 +95,9 @@ All commands:
 - Coordinates are points of the desk's screen, the same as the screenshot's pixels.
 - In account mode, long text is faster through the clipboard: `desk_clipboard` with the text, then `desk_key cmd+v`.
 - If the screen shows a lock screen or stops answering, `sidedesk restart` starts the agent's session afresh.
+- With several agent accounts, each MCP session is given one of its own (desk_status names it), so two agents never
+  share a screen. If every account is taken, the tools say so: ask the user to add one in Sidedesk's settings.
+  From the command line, `--account <name>` (or SIDEDESK_ACCOUNT) picks the account; `sidedesk accounts` lists them.
 - Screen mode: only apps on the desk can be touched. An app the user already has open is refused unless you pass
   --take (take: true), which moves all its windows to the desk: only when the user asked.
 - Add `--json` for JSON (automatic when piped) and `--dry-run` to see what would happen. Exit codes: 0 ok,
@@ -197,7 +208,9 @@ let instructions = """
     check every step with desk_screenshot. Account mode (the default) is a separate account with its own pointer and \
     keyboard: use coordinates from screenshots with desk_click, desk_type, desk_key, desk_scroll, desk_drag and \
     desk_clipboard, like a person would. In screen mode, read controls with desk_elements and act with desk_click / \
-    desk_press / desk_focus + desk_type / desk_key / desk_menu, preferring element ids.
+    desk_press / desk_focus + desk_type / desk_key / desk_menu, preferring element ids. When the user has set up \
+    several agent accounts, this session is given one of its own (desk_status names it), so other agent sessions \
+    never share its screen.
     """
 
 func mcpReply(_ id: JSON, result: JSON) { out(encode(JSON.object(["jsonrpc": .string("2.0"), "id": id, "result": result]))) }
@@ -233,7 +246,7 @@ func runMCP() -> Never {
                 mcpReply(id, result: .object(["isError": .bool(true), "content": .array([.object(["type": .string("text"), "text": .string("Missing or invalid arguments for \(name).")])])]))
                 continue
             }
-            let r = run(CommandRequest(a, dryRun: args["dry_run"]?.bool ?? false))
+            let r = runInSessionAccount(a, dryRun: args["dry_run"]?.bool ?? false, isStatus: name == "desk_status")
             if name == "desk_screenshot", r.code == .ok, let path = r.json["path"]?.string, let jpeg = jpegData(path) {
                 mcpReply(id, result: .object([
                     "content": .array([
@@ -255,6 +268,43 @@ func runMCP() -> Never {
         }
     }
     exit(0)
+}
+
+// MARK: The session's own agent account
+
+/// The account this MCP session holds, once the app has given it one.
+var claimedAccount: String?
+
+/// The account this session works in: the pinned one, the one it holds, or one the app hands it now. A failure
+/// comes back only when every account is taken (older apps have no claims: their one account is used).
+func sessionAccount() -> (account: String?, failure: CommandResult?) {
+    if let a = claimedAccount { return (a, nil) }
+    let r = call(CommandRequest(["claim"] + (pinnedAccount.map { [$0] } ?? [])))
+    if r.code == .ok {
+        claimedAccount = r.json["account"]?.string   // none in screen mode
+        return (claimedAccount ?? pinnedAccount, nil)
+    }
+    if r.json["busy"]?.bool == true { return (nil, r) }
+    return (pinnedAccount, nil)   // an older app, Sidedesk off or not running: the command itself says what's wrong
+}
+
+/// Runs a tool's command in the session's account. If that account was taken away (removed in settings, or held
+/// by another session after the app restarted), it asks for another one and tries once more.
+func runInSessionAccount(_ args: [String], dryRun: Bool, isStatus: Bool) -> CommandResult {
+    for attempt in 0..<2 {
+        let (account, failure) = sessionAccount()
+        if let failure {
+            guard isStatus else { return failure }
+            var r = run(CommandRequest(args, dryRun: dryRun))
+            r.text += "\n\n" + failure.text
+            return r
+        }
+        let r = run(CommandRequest(args, dryRun: dryRun, account: account))
+        let lost = r.json["accountGone"]?.bool == true || r.json["busy"]?.bool == true
+        if lost, attempt == 0, pinnedAccount == nil, claimedAccount != nil { claimedAccount = nil; continue }
+        return r
+    }
+    return notConnected()
 }
 
 /// The screenshot as JPEG for agents: a fifth of the PNG's size, same pixels-per-point.
@@ -360,6 +410,11 @@ func connectText(_ client: String?) -> String? {
 
 var argv = Array(CommandLine.arguments.dropFirst())
 var forceJSON = false, dryRun = false
+if let i = argv.firstIndex(of: "--account") {
+    guard i + 1 < argv.count else { eprint("--account needs an agent account's name"); exit(2) }
+    pinnedAccount = argv[i + 1]
+    argv.removeSubrange(i...(i + 1))
+}
 argv.removeAll { a in
     switch a {
     case "--json": forceJSON = true; return true
@@ -393,7 +448,7 @@ case "session-helper":
 case "mcp":
     runMCP()
 default:
-    let r = run(CommandRequest(argv, dryRun: dryRun))
+    let r = run(CommandRequest(argv, dryRun: dryRun, account: pinnedAccount))
     if json { out(encode(r.json, pretty: isatty(STDOUT_FILENO) != 0)) }
     else if r.code == .ok { out(r.text) }
     if r.code != .ok { eprint(r.text) }

@@ -21,7 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/\(Brand.commandName)")
-        desk = DeskModel(system: MacDeskSystem(), account: MacAccountDesk(helperSource: helper), screens: MacVirtualScreens())
+        desk = DeskModel(system: MacDeskSystem(), account: MacAccountDesk(helperSource: helper),
+                         makeAccount: { MacAccountDesk(helperSource: helper) }, screens: MacVirtualScreens())
         // Agents reach the desk through this socket; only this user's own processes may connect.
         server = LocalControlServer(desk: desk)
         server.start()
@@ -62,7 +63,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var statusLine: String {
         guard desk.prefs.enabled else { return "off" }
-        if desk.prefs.mode == .account { return "account “\(desk.prefs.account)”, \(desk.accountState.summary)" }
+        if desk.prefs.mode == .account {
+            let names = desk.prefs.allAccounts
+            if names.count == 1 { return "account “\(desk.prefs.account)”, \(desk.accountState.summary)" }
+            return "\(names.count) agent accounts: " + names.map { "\($0) \((desk.accountStates[$0] ?? .off).summary)" }.joined(separator: ", ")
+        }
         return desk.isReady ? "screen \(Int(desk.bounds.width))×\(Int(desk.bounds.height))" : "starting"
     }
 
