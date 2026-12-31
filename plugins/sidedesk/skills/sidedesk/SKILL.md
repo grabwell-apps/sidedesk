@@ -6,7 +6,7 @@ description: Work in Mac apps on Sidedesk - a separate account (own screen, poin
 # Sidedesk
 
 Sidedesk is a place on this Mac for you to work in apps while the user keeps working on their own screen. Use the
-`sidedesk` MCP tools (server `sidedesk mcp`) or the `sidedesk` command. It needs Grabwell Sidedesk running (menu
+`sidedesk` MCP tools (server `sidedesk mcp`) or the `sidedesk` command. It needs the Sidedesk app running (menu
 bar) and turned on. Call `desk_status` / `sidedesk status` first: it says which mode the desk is in and whether it's
 ready.
 

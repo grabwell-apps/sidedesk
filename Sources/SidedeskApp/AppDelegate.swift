@@ -5,7 +5,11 @@ import DeskModel
 import DeskCore
 
 enum Brand {
-    static let name = "Grabwell Sidedesk"
+    /// The app's name as people see it, from Info.plist (build-app.sh writes APP_NAME from app.env there).
+    static var name: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+            ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? ProcessInfo.processInfo.processName
+    }
     static let commandName = "sidedesk"
     static let repository = URL(string: "https://github.com/grabwell-apps/sidedesk")!
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev" }

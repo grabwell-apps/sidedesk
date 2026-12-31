@@ -9,6 +9,11 @@ public final class LocalControlServer {
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
     private var clients: [Int32: Client] = [:]
+    /// The socket file this server made (its inode), and the check that it's still there.
+    private var boundInode: ino_t = 0
+    private var watchdog: Timer?
+    /// How often the socket file is checked.
+    public var watchInterval: TimeInterval = 5
 
     final class Client {
         let fd: Int32
@@ -29,8 +34,16 @@ public final class LocalControlServer {
 
     @discardableResult public func start() -> Bool {
         guard listenFD < 0 else { return true }
+        defer { startWatchdog() }
+        return makeSocket()
+    }
+
+    /// Makes the socket. A socket another live process answers on is never taken over (that would cut off every
+    /// client of the other process); a stale file left by a process that ended is replaced.
+    private func makeSocket() -> Bool {
         let dir = (path as NSString).deletingLastPathComponent
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if LocalControlServerProbe.answers(path) { return false }
         unlink(path)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
@@ -44,11 +57,13 @@ public final class LocalControlServer {
         }
         let old = umask(0o077)
         let ok = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         umask(old)
         guard ok == 0, listen(fd, 8) == 0 else { close(fd); return false }
         chmod(path, 0o600)
+        var st = stat()
+        boundInode = stat(path, &st) == 0 ? st.st_ino : 0
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         listenFD = fd
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
@@ -60,11 +75,36 @@ public final class LocalControlServer {
 
     /// Stops listening and ends every session.
     public func stop() {
-        acceptSource?.cancel(); acceptSource = nil
-        if listenFD >= 0 { close(listenFD); listenFD = -1 }
+        watchdog?.invalidate(); watchdog = nil
+        stopListening()
         for c in clients.values { drop(c) }
         clients = [:]
-        unlink(path)
+        // Only our own file: never remove a socket another process made since.
+        var st = stat()
+        if stat(path, &st) == 0, st.st_ino == boundInode { unlink(path) }
+    }
+
+    private func stopListening() {
+        acceptSource?.cancel(); acceptSource = nil
+        if listenFD >= 0 { close(listenFD); listenFD = -1 }
+    }
+
+    /// Every few seconds: if our socket file was removed or replaced (another copy of the app started, took it and
+    /// ended), listen again on a new one, so clients reach this app again without restarting it.
+    private func startWatchdog() {
+        watchdog?.invalidate()
+        watchdog = Timer.scheduledTimer(withTimeInterval: watchInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkSocket() }
+        }
+    }
+
+    /// Whether the socket file is the one this server listens on. Re-binds when it isn't and nobody else answers.
+    @discardableResult public func checkSocket() -> Bool {
+        var st = stat()
+        if listenFD >= 0, stat(path, &st) == 0, st.st_ino == boundInode { return true }
+        if LocalControlServerProbe.answers(path) { return false }   // another live server owns it now
+        stopListening()
+        return makeSocket()
     }
 
     private func acceptClient() {

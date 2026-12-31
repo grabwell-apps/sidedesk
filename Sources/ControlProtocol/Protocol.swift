@@ -83,6 +83,15 @@ public enum LocalControlPath {
     }
 }
 
+/// Whether a live server answers on a socket path (a stale socket file left by a process that ended doesn't).
+public enum LocalControlServerProbe {
+    public static func answers(_ path: String) -> Bool {
+        guard let fd = try? LocalControlClient.connect(path) else { return false }
+        close(fd)
+        return true
+    }
+}
+
 /// The client side, used by `sidedesk` (and tests): one request, one answer.
 public enum LocalControlClient {
     public enum Failure: Error { case noSocket, refused }

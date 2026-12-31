@@ -5,13 +5,20 @@ import ScreenCaptureKit
 import ImageIO
 import UniformTypeIdentifiers
 
-// sidedesk: the command line and MCP server for Grabwell Sidedesk, and the helper inside the agent account.
+// sidedesk: the command line and MCP server for the Sidedesk app, and the helper inside the agent account.
 // It talks to the running app over a socket only this user can open; nothing goes over the network.
 
 let socketPath = LocalControlPath.socket()
-let appName = "Grabwell Sidedesk"
+/// The app's name as people see it: from the Info.plist of the app this tool lives in (Contents/Helpers/sidedesk,
+/// also when reached through the ~/.local/bin link), which build-app.sh writes from APP_NAME in app.env.
+let appName: String = {
+    let me = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath()
+    let info = me.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist")
+    let plist = (try? Data(contentsOf: info)).flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+    return plist?["CFBundleDisplayName"] as? String ?? plist?["CFBundleName"] as? String ?? "the Sidedesk app"
+}()
 let executableName = "Sidedesk"
-let version = "0.2.0"
+let version = "0.2.1"
 
 func eprint(_ s: String) { FileHandle.standardError.write((s + "\n").data(using: .utf8)!) }
 func out(_ s: String) { FileHandle.standardOutput.write((s + "\n").data(using: .utf8)!) }
@@ -66,7 +73,7 @@ description: Work in Mac apps on Sidedesk - a separate account (own screen, poin
 # Sidedesk
 
 Sidedesk is a place on this Mac for you to work in apps while the user keeps working on their own screen. Use the
-`sidedesk` MCP tools (server `sidedesk mcp`) or the `sidedesk` command. It needs Grabwell Sidedesk running (menu
+`sidedesk` MCP tools (server `sidedesk mcp`) or the `sidedesk` command. It needs the Sidedesk app running (menu
 bar) and turned on. Call `desk_status` / `sidedesk status` first: it says which mode the desk is in and whether it's
 ready.
 

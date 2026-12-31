@@ -26,6 +26,9 @@ public final class MacAccountDesk: AccountDeskSystem {
     private var sessionPassword = ""
     /// Whether the first-login pilot is working through Setup Assistant in the agent's session.
     private var piloting = false
+    /// Health checks in a row that found the pictures black, and reconnects made for that since the last good picture.
+    private var blackChecks = 0
+    private var blackReconnects = 0
     /// The app's copy of the command-line tool; the agent account runs a copy of it as its helper.
     private let helperSource: URL?
 
@@ -70,6 +73,8 @@ public final class MacAccountDesk: AccountDeskSystem {
         if state != .ready && state != .blackScreen { state = .connecting }
         generation += 1
         let gen = generation
+        // Connecting can sign the account in, and macOS then stops the user's VPNs: note them to put them back.
+        VPNKeeper.shared.willSignIn()
         queue.async { [weak self, client] in
             var outcome: AccountDeskState
             do {
@@ -136,6 +141,7 @@ public final class MacAccountDesk: AccountDeskSystem {
                     guard gen == self.generation, self.wanted else { return }
                     if !alive { return self.reconnect(after: 1) }
                     if black == false, self.state == .blackScreen { self.state = .ready }
+                    if self.reconnectIfStillBlack() { return }
                     if !self.prepared { self.sendPrepare(tries: 0) }
                     // Again every check: a pilot that ran out of steps, or missed a screen it couldn't read yet,
                     // picks up while Setup Assistant still runs (it stops at once when it doesn't).
@@ -143,6 +149,24 @@ public final class MacAccountDesk: AccountDeskSystem {
                 }
             }
         }
+    }
+
+    /// A connection whose pictures stay black while the session behind it runs (seen after the app restarts with
+    /// several desks, or another desk signs in) shows the screen again once it connects afresh. Reconnecting never
+    /// signs the account in again. After 30 s of black, then waiting twice as long each time, up to 5 minutes.
+    private func reconnectIfStillBlack() -> Bool {
+        guard state == .blackScreen else {
+            blackChecks = 0
+            if state == .ready { blackReconnects = 0 }
+            return false
+        }
+        blackChecks += 1
+        guard blackChecks >= min(3 << min(blackReconnects, 4), 30) else { return false }
+        blackChecks = 0
+        blackReconnects += 1
+        Self.log.notice("pictures of \(self.account, privacy: .public) stay black: connecting again (\(self.blackReconnects))")
+        reconnect(after: 1)
+        return true
     }
 
     /// Once per connection: keep the helper current and make sure the session never locks itself.

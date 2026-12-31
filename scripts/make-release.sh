@@ -3,15 +3,15 @@
 # Applications), INSTALL.txt and SHA256SUMS.txt. Run ./scripts/build-app.sh first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source "${BRANDING_FILE:-./branding.env}"
+source "${APP_SETTINGS_FILE:-./app.env}"
 APP="build/$APP_NAME.app"
 [ -d "$APP" ] || { echo "No $APP: run ./scripts/build-app.sh first" >&2; exit 1; }
 BUILT=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")
-[ "$BUILT" = "$VERSION" ] || { echo "$APP is version $BUILT, branding.env says $VERSION: rebuild first" >&2; exit 1; }
+[ "$BUILT" = "$VERSION" ] || { echo "$APP is version $BUILT, app.env says $VERSION: rebuild first" >&2; exit 1; }
 codesign --verify --deep "$APP"
 
 OUT=build/release
-NAME="$APP_NAME-$VERSION"
+NAME="${APP_NAME// /}-$VERSION"   # no spaces: GitHub turns them into dots, and SHA256SUMS must match
 rm -rf "$OUT"; mkdir -p "$OUT"
 
 cat > "$OUT/INSTALL.txt" <<NOTES
